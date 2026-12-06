@@ -1,0 +1,211 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Dịch Trung → Việt</title>
+<style>
+:root{--bg:#14130f;--card:#201f1b;--bd:#3a3832;--fg:#f0ece2;--mut:#a39d8f;--ac:#e07a5f;--in:#14130f}
+@media(prefers-color-scheme:light){:root{--bg:#f5f2ea;--card:#fff;--bd:#ddd6c6;--fg:#1f1d1a;--mut:#6f6a60;--ac:#d4603f;--in:#faf8f3}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.55 system-ui,-apple-system,sans-serif;padding:max(14px,env(safe-area-inset-top)) 14px max(24px,env(safe-area-inset-bottom))}
+main{max-width:720px;margin:auto}
+h1{font-size:22px;margin:4px 0 14px}
+h2{font-size:19px;margin:0 0 8px}
+.card{background:var(--card);border:1px solid var(--bd);border-radius:20px;padding:16px;margin-bottom:14px}
+.hint{color:var(--mut);font-size:15px;margin:0 0 12px}
+textarea,select,input[type=file]{width:100%;background:var(--in);color:var(--fg);border:1px solid var(--bd);border-radius:14px;padding:12px;font:16px/1.5 system-ui,sans-serif}
+textarea{min-height:150px;resize:vertical}
+.btns{display:flex;flex-wrap:wrap;gap:10px;margin-top:12px}
+button{font:600 16px system-ui,sans-serif;color:var(--fg);background:transparent;border:1px solid var(--bd);border-radius:14px;padding:12px 18px;cursor:pointer}
+button.p{background:var(--ac);border-color:var(--ac);color:#1a0f0a}
+button:disabled{opacity:.5}
+details summary{cursor:pointer;font-weight:600;margin-bottom:8px}
+label.c{display:flex;gap:8px;align-items:center;font-size:15px;margin-top:10px}
+label.c input{width:20px;height:20px}
+#bar{height:4px;background:var(--bd);border-radius:2px;overflow:hidden;margin-top:12px}
+#bar i{display:block;height:100%;width:0;background:var(--ac);transition:width .2s}
+#st{color:var(--mut);font-size:14px;margin-top:6px;min-height:20px}
+#out{white-space:pre-wrap;line-height:1.85;font-size:18px;min-height:60px}
+</style>
+</head>
+<body>
+<main>
+<h1>Dịch Trung → Việt</h1>
+
+<div class="card">
+  <h2>1. Dán văn bản tiếng Trung</h2>
+  <textarea id="src" placeholder="Dán đoạn truyện tiếng Trung vào đây..."></textarea>
+  <div class="btns">
+    <button id="paste">Dán</button>
+    <button id="go" class="p">Dịch</button>
+    <button id="stop">Dừng</button>
+    <button id="clr">Xóa</button>
+  </div>
+</div>
+
+<div class="card">
+  <details>
+    <summary>2. Từ điển tên riêng (tùy chọn)</summary>
+    <p class="hint">Mỗi dòng một cặp, ví dụ 林风=Lâm Phong. Được lưu lại cho các chương sau.</p>
+    <textarea id="gl" style="min-height:100px" placeholder="林风=Lâm Phong&#10;青云宗=Thanh Vân Tông"></textarea>
+    <label class="c"><input type="checkbox" id="pivot"> Dịch qua tiếng Anh (thử nếu bản dịch thẳng bị cứng)</label>
+  </details>
+</div>
+
+<div class="card">
+  <h2>3. Dịch từ ảnh chụp màn hình</h2>
+  <p class="hint">Đang đọc trong app Fanqie? Chụp màn hình trang truyện, chọn ảnh vào đây (chọn được nhiều ảnh) rồi bấm Dịch ảnh.</p>
+  <input type="file" id="imgs" accept="image/*" multiple>
+  <div class="btns"><button id="igo" class="p">Dịch ảnh</button></div>
+</div>
+
+<div class="card">
+  <h2>Bản dịch</h2>
+  <div id="bar"><i></i></div>
+  <div id="st"></div>
+  <div id="out"></div>
+  <div class="btns"><button id="copy">Sao chép</button><button id="dl">Tải .txt</button></div>
+</div>
+</main>
+
+<script src="https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js"></script>
+<script>
+const $ = id => document.getElementById(id);
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const setSt = t => $('st').textContent = t;
+const setBar = p => $('bar').firstElementChild.style.width = Math.round(p * 100) + '%';
+let stop = false, OUT = [];
+
+try{ $('gl').value = localStorage.getItem('gl') || ''; }catch(e){}
+$('gl').oninput = () => { try{ localStorage.setItem('gl', $('gl').value); }catch(e){} };
+const show = () => $('out').textContent = OUT.join('\n\n');
+
+// ---------- dịch ----------
+async function gtr(text, sl, tl){
+  for(let n = 0; n < 3; n++){
+    try{
+      const r = await fetch('https://translate.googleapis.com/translate_a/single?client=gtx&dt=t&sl=' + sl + '&tl=' + tl, {
+        method: 'POST', headers: {'Content-Type': 'application/x-www-form-urlencoded'}, body: 'q=' + encodeURIComponent(text)
+      });
+      if(!r.ok) throw new Error('Google Translate trả lỗi ' + r.status);
+      const j = await r.json();
+      return j[0].map(x => x[0]).join('');
+    }catch(e){ if(n === 2) throw e; await sleep(1200 * (n + 1)); }
+  }
+}
+async function block(text){
+  if($('pivot').checked) return gtr(await gtr(text, 'zh-CN', 'en'), 'en', 'vi');
+  return gtr(text, 'zh-CN', 'vi');
+}
+function glossary(){
+  return $('gl').value.split('\n').map(l => l.trim()).filter(l => l.includes('='))
+    .map(l => { const i = l.indexOf('='); return [l.slice(0, i).trim(), l.slice(i + 1).trim()]; })
+    .filter(x => x[0] && x[1]).sort((a, b) => b[0].length - a[0].length);
+}
+async function translateParas(paras){
+  const gl = glossary();
+  const prep = paras.map(l => { let s = l; gl.forEach((g, i) => { s = s.split(g[0]).join(' ZQ' + i + 'QZ '); }); return s; });
+  const back = s => s.replace(/Z\s*Q\s*(\d+)\s*Q\s*Z/gi, (m, n) => gl[+n] ? gl[+n][1] : m).replace(/ {2,}/g, ' ').replace(/\s+([,.!?;:])/g, '$1');
+  const groups = []; let cur = [], len = 0;
+  prep.forEach((l, i) => { if(len + l.length > 1500 && cur.length){ groups.push(cur); cur = []; len = 0; } cur.push(i); len += l.length; });
+  if(cur.length) groups.push(cur);
+  OUT = [];
+  for(let g = 0; g < groups.length; g++){
+    if(stop){ setSt('Đã dừng.'); return; }
+    setSt('Đang dịch phần ' + (g + 1) + '/' + groups.length + '...'); setBar(g / groups.length);
+    const part = groups[g].map(i => prep[i]);
+    let res = (await block(part.join('\n'))).split('\n').filter(x => x.trim());
+    if(res.length !== part.length){
+      res = [];
+      for(const l of part){ if(stop) break; res.push(await block(l)); await sleep(250); }
+    }
+    OUT.push(...res.map(back)); show();
+    await sleep(250);
+  }
+  setBar(1); setSt('Xong.');
+}
+async function runText(){
+  const paras = $('src').value.replace(/\r/g, '').split('\n').map(s => s.trim()).filter(Boolean);
+  if(!paras.length){ setSt('Chưa có văn bản.'); return; }
+  stop = false; $('go').disabled = true; $('igo').disabled = true;
+  try{ await translateParas(paras); }
+  catch(e){ console.error(e); setSt('Lỗi: ' + e.message + '. Kiểm tra mạng rồi thử lại.'); }
+  $('go').disabled = false; $('igo').disabled = false;
+}
+
+// ---------- nút ----------
+$('go').onclick = runText;
+$('stop').onclick = () => { stop = true; };
+$('clr').onclick = () => { $('src').value = ''; OUT = []; show(); setSt(''); setBar(0); };
+$('paste').onclick = async () => {
+  try{ $('src').value = await navigator.clipboard.readText(); }
+  catch(e){ setSt('Không đọc được bộ nhớ tạm, hãy nhấn giữ vào ô và chọn Dán.'); }
+};
+$('copy').onclick = async () => { try{ await navigator.clipboard.writeText(OUT.join('\n\n')); setSt('Đã sao chép.'); }catch(e){ setSt('Không sao chép được, hãy nhấn giữ vào bản dịch để chọn.'); } };
+$('dl').onclick = () => {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([OUT.join('\n\n')], {type: 'text/plain;charset=utf-8'}));
+  a.download = 'ban-dich.txt'; a.click();
+};
+
+// ---------- OCR ảnh chụp màn hình ----------
+function loadImg(f){ return new Promise((ok, no) => { const im = new Image(); im.onload = () => ok(im); im.onerror = no; im.src = URL.createObjectURL(f); }); }
+// chuyển xám, nếu ảnh nền tối (chế độ đọc ban đêm) thì đảo màu để OCR dễ đọc
+function prep(im){
+  const c = document.createElement('canvas'), s = Math.min(1, 1600 / im.naturalWidth);
+  c.width = Math.round(im.naturalWidth * s); c.height = Math.round(im.naturalHeight * s);
+  const x = c.getContext('2d'); x.drawImage(im, 0, 0, c.width, c.height);
+  const d = x.getImageData(0, 0, c.width, c.height), p = d.data;
+  let sum = 0, n = 0;
+  for(let i = 0; i < p.length; i += 160){ sum += (p[i] + p[i + 1] + p[i + 2]) / 3; n++; }
+  const inv = sum / n < 110;
+  for(let i = 0; i < p.length; i += 4){
+    let g = (p[i] + p[i + 1] + p[i + 2]) / 3; if(inv) g = 255 - g;
+    p[i] = p[i + 1] = p[i + 2] = g;
+  }
+  x.putImageData(d, 0, 0);
+  return c;
+}
+const CJK = '[\\u3000-\\u9fff\\uff00-\\uffef]';
+function toParas(lines){
+  const paras = [];
+  for(const raw of lines){
+    const l = raw.replace(new RegExp('(' + CJK + ')[ \\t]+(?=' + CJK + ')', 'g'), '$1').replace(new RegExp('(' + CJK + ')[ \\t]+(?=' + CJK + ')', 'g'), '$1').trim();
+    if(l.length < 2) continue;
+    const last = paras[paras.length - 1];
+    if(last && !/[。！？”」』…]$/.test(last)) paras[paras.length - 1] = last + l;
+    else paras.push(l);
+  }
+  return paras;
+}
+$('igo').onclick = async () => {
+  const files = [...$('imgs').files];
+  if(!files.length){ setSt('Chưa chọn ảnh.'); return; }
+  stop = false; $('igo').disabled = true; $('go').disabled = true;
+  try{
+    setSt('Đang tải mô hình đọc chữ Trung (lần đầu hơi lâu)...'); setBar(0);
+    const w = await Tesseract.createWorker('chi_sim', 1, {
+      logger: m => { if(m.status === 'recognizing text') setSt('Đang đọc chữ trong ảnh... ' + Math.round(m.progress * 100) + '%'); }
+    });
+    await w.setParameters({tessedit_pageseg_mode: '6'});
+    let lines = [];
+    for(let i = 0; i < files.length; i++){
+      if(stop){ setSt('Đã dừng.'); break; }
+      setBar(i / files.length);
+      const im = await loadImg(files[i]);
+      const {data} = await w.recognize(prep(im));
+      lines = lines.concat(data.text.split('\n'));
+    }
+    await w.terminate();
+    if(stop){ $('igo').disabled = false; $('go').disabled = false; return; }
+    const paras = toParas(lines);
+    $('src').value = paras.join('\n');   // hiện chữ Trung đã đọc để bạn sửa nếu sai
+    if(!paras.length) setSt('Không đọc được chữ nào. Thử ảnh rõ hơn.');
+    else await translateParas(paras);
+  }catch(e){ console.error(e); setSt('Lỗi: ' + e.message + '. Kiểm tra mạng rồi thử lại.'); }
+  $('igo').disabled = false; $('go').disabled = false;
+};
+</script>
+</body>
+</html>
